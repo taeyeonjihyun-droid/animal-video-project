@@ -1,0 +1,25 @@
+{
+  "video": {
+    "width": 1280,
+    "height": 720,
+    "fps": 24,
+    "fade_seconds": 0,
+    "crossfade_seconds": 0
+  },
+  "output": "output/shark_friends_preview_20s.mp4",
+  "image_prompt_output": "output/shark_friends_preview_prompts.json",
+  "scenes": [
+    {
+      "source": "gemini_generated_video_3a584c36.mp4",
+      "duration": 10,
+      "volume": 0.40,
+      "narration": "강가를 달리던 네 친구가 물 밖으로 고개를 내민 상어를 만나요."
+    },
+    {
+      "source": "gemini_generated_video_dad9ac03.mp4",
+      "duration": 10,
+      "volume": 1.75,
+      "narration": "상어와 함께 물고기와 거북이를 구경하고 노을 아래에서 인사를 나눠요."
+    }
+  ]
+}

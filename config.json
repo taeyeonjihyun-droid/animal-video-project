@@ -5,7 +5,7 @@
     "width": 1280,
     "height": 720,
     "fps": 30,
-    "fade_seconds": 0.4,
+    "fade_seconds": 0.0,
     "crossfade_seconds": 0.0,
     "bgm_volume": 0.35
   },

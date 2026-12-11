@@ -1,339 +1,109 @@
-# 동물 촌캉스 1분 영상 자동 제작 프로젝트
+# 상어와 동물 친구들 · 영상 편집기
 
-유튜브용 16:9 영상을 **Python + MoviePy**로 자동 편집하는 프로젝트입니다.
+준비한 이미지와 영상을 순서대로 연결해 MP4로 저장합니다. 처음이라면 **20초 미리보기**부터 실행해 보세요. 저장소의 10초 영상 두 편과 원래 소리를 사용합니다. AI 생성 서비스에 접속하거나 크레딧을 쓰지 않습니다.
 
-원본 영상을 그대로 복제하는 것이 아니라,  
-**강아지 · 고양이 · 팬더 · 토끼가 시골 여행을 하는 새로운 1분 이야기**로 구성했습니다.
+## Windows에서 시작하기
 
-## 만들어지는 영상
+1. GitHub에서 사용할 브랜치를 선택하고 **Code → Download ZIP**을 누릅니다.
+2. ZIP의 **압축을 모두 풀고** `main.py`가 있는 폴더를 엽니다.
+3. **`run_windows.cmd`를 더블클릭**합니다. Python 3.11 이상이 필요하며 3.12를 권장합니다. 첫 실행은 인터넷으로 필요한 패키지를 받아 프로젝트 안의 `.venv`에 설치합니다.
+4. **1**을 눌러 미리보기를 만듭니다. 끝나면 `output` 폴더가 열립니다. 다시 실행하면 기존 결과를 보존하고 `_02`, `_03` 순서로 저장합니다.
 
-- 해상도: 1280×720 (16:9)
-- 길이: 약 60초
-- 8개 장면 × 7.5초
-- 자동 자막
-- 천천히 확대되는 줌 효과
-- 장면 시작/끝 페이드
-- 선택 사항: BGM 자동 반복/믹싱
-- 출력: `output/animal_trip.mp4`
+| 번호 | 작업 | 결과 |
+| --- | --- | --- |
+| **1** | 상어와 친구들 미리보기 | 20초 가로 영상, 1280×720, 원음 포함 |
+| **2** | 내 세로 영상 합치기 | 9:16 쇼츠, 원음 유지 |
+| **3** | 스토리보드 점검 | 파일과 장면 순서, 예상 시간, 소리 유무를 화면에 표시 |
+| **4** | 8개 장면의 프롬프트 내보내기 | 대본, 캐릭터 설명, 장면별 프롬프트와 제외할 요소를 담은 JSON |
+| **5** | 스토리보드 영상 만들기 | 8초씩 8장면, 총 64초 가로 영상 |
+| **0** | 프로그램 종료 | |
 
-## 폴더 구조
+**현재 5번은 구성을 확인하는 초안입니다.** `config.json`의 8개 장면에 그림 3장을 반복해서 사용합니다. 배경음 파일은 소리가 매우 작습니다. 장면별 새 이미지나 동영상을 준비한 뒤 아래 방법으로 연결하세요. 내레이션 문장은 대본에만 들어가며 음성으로 자동 변환되지 않습니다.
 
-```text
-animal_trip_video_project/
-├─ main.py
-├─ config.json
-├─ requirements.txt
-├─ assets/
-│  ├─ images/
-│  │  ├─ 01_departure.jpg
-│  │  ├─ 02_country_road.jpg
-│  │  ├─ 03_field.jpg
-│  │  ├─ 04_house.jpg
-│  │  ├─ 05_snack.jpg
-│  │  ├─ 06_play.jpg
-│  │  ├─ 07_evening.jpg
-│  │  └─ 08_sunset.jpg
-│  ├─ clips/
-│  ├─ audio/
-│  │  └─ bgm.mp3
-│  └─ fonts/
-├─ output/
-└─ .github/workflows/render.yml
-```
+## 세로 쇼츠 만들기
 
-이미지 파일이 없어도 `main.py`가 임시 장면을 만들어 테스트할 수 있습니다.
+1. 폴더 안에서 `assets` → `shorts`를 엽니다. 비어 있는 것이 정상입니다.
+2. 편집할 **세로 9:16 MP4**만 넣습니다. 재생 순서에 맞게 `01.mp4`, `02.mp4`, `03.mp4`로 이름을 정하세요. 지난 작업에 썼던 클립은 다른 폴더로 옮겨 주세요.
+3. `run_windows.cmd`에서 **2**를 누릅니다. `output/animal_shorts.mp4`를 확인하세요.
 
-## 1. 가장 쉬운 방법: GitHub Actions
+원본을 자르거나 흐린 배경을 덧붙이지 않습니다. 비율이 맞지 않으면 해당 파일 이름과 해상도를 표시하고 멈춥니다. 전부 1080×1920 이상이면 1080×1920으로, 그 외에는 720×1280으로 저장합니다. 출력은 30fps이며 추가 자막과 배경음악은 없습니다. 원본의 무음 구간은 그대로 유지됩니다.
 
-휴대폰에서도 가능합니다.
+`assets/shorts`의 개인 영상과 `output`의 결과물은 Git 추적에서 기본 제외합니다. 이 저장소는 공개되어 있으니 개인 영상은 PC에서만 편집하세요.
 
-1. `config.json`, `assets/` 등 렌더링에 필요한 파일을 수정한 뒤 **반드시 커밋/푸시**합니다.
-2. GitHub 저장소 상단에서 **Actions** 탭을 엽니다.
-3. 왼쪽 워크플로 목록에서 **Render animal video (수동 실행)** 을 클릭합니다.
-4. 오른쪽에서 **Run workflow** 버튼을 누른 뒤 `run_mode`를 선택합니다.
-   - `render`: 영상 렌더링(MP4)
-   - `prompts`: 장면 프롬프트 JSON 생성
-   - `both`: 프롬프트 생성 + 영상 렌더링
-   - `batch`: 배치 설정 파일 기준 여러 영상 순차 렌더링
-   - `batch-prompts`: 배치 설정 파일 기준 각 job의 프롬프트 JSON만 순차 생성
-   - `batch-both`: 배치 설정 파일 기준 프롬프트 JSON 생성 + 영상 순차 렌더링
-5. 실행할 브랜치를 확인하고 **Run workflow**를 누릅니다.
-6. 실행이 끝나면 run 상세 화면의 **Artifacts**에서 결과를 다운로드합니다.
-   - 영상: `rendered-animal-video`
-   - 프롬프트: `scene-image-prompts`
-   - 배치 프롬프트: `batch-scene-image-prompts` (batch-prompts/batch-both 모드 성공 시)
-   - 배치 ZIP: `batch-rendered-videos-zip` (batch/batch-both 모드 성공 시)
-   - 배치 요약: `batch-execution-summary` (batch/batch-prompts/batch-both에서 `batch_summary_report=true`일 때)
-   - 배치 로그: `batch-run-logs` (batch/batch-prompts/batch-both 실행 시)
-   - 배치 모드 사용 시 `batch_file` 입력(기본 `batch_config.json`)으로 파일 경로를 지정할 수 있습니다.
-   - 배치 모드(`batch`, `batch-prompts`, `batch-both`)에서는 `batch_retry_count`로 job별 실패 재시도 횟수(0~3)를 지정할 수 있습니다.
-   - 배치 모드(`batch`, `batch-prompts`, `batch-both`)에서는 `batch_summary_report`로 실행 시간/성공 개수 요약 JSON 생성 여부를 선택할 수 있습니다.
+## 장면 직접 바꾸기
 
-참고:
-- 실행 시간은 장면 수/길이에 따라 보통 몇 분 정도 걸릴 수 있습니다.
-- 워크플로는 저장소에 커밋된 `config.json`과 에셋 파일 기준으로 렌더링합니다.
-
-## 2. PC에서 실행
-
-Python 3.10 이상 권장.
-
-```bash
-pip install -r requirements.txt
-python main.py
-```
-
-완성 파일:
-
-```text
-output/animal_trip.mp4
-```
-
-## 3. 이미지 대신 짧은 AI 영상 사용
-
-`config.json`의 `source`를 이미지가 아니라 MP4로 바꿔도 됩니다.
-
-예:
+`preview.json`은 20초 예제이고 `config.json`은 64초 초안입니다. 원본 설정을 복사해 `my_video.json`으로 저장한 뒤 `scenes` 안의 장면을 원하는 순서로 배치하세요. 예를 들어 다음 장면은 1초 지점부터 8초를 사용합니다.
 
 ```json
 {
-  "source": "assets/clips/01_departure.mp4",
-  "caption": "여행 출발! 오늘은 시골로 떠나요",
-  "duration": 7.5,
-  "zoom": 1.0
+  "source": "assets/clips/01.mp4",
+  "start": 1,
+  "duration": 8,
+  "volume": 1.0,
+  "caption": ""
 }
 ```
 
-Veo, Gemini, Runway, Firefly 등에서 만든 짧은 클립을 넣으면  
-코드가 순서대로 연결하고 자막과 BGM을 붙입니다.
+- `source`에 실제 파일 경로를 적으세요. 경로는 해당 JSON이 있는 폴더 기준입니다. 설정과 결과는 프로젝트 폴더 안에 두세요.
+- `duration`은 초 단위입니다. 지정한 길이보다 원본이 짧으면 경고 후 반복 재생합니다. 이미지에서는 `start`를 빼고 `zoom`을 1 이상으로 지정합니다.
+- `volume`은 영상별 원음 배율입니다. 1은 그대로, 0.5는 절반, 0은 무음입니다. 배경음악을 빼려면 최상위의 `bgm`을 빈 문자열로 두세요.
+- `caption`을 비우면 자막과 배경 띠가 표시되지 않습니다. `prompt`가 비어 있으면 자막, 내레이션, 파일명 순서로 참고해 기본 문장을 만듭니다.
+- `video.fade_seconds`는 처음과 마지막의 페이드 길이입니다. `video.crossfade_seconds`는 장면 사이의 겹치는 시간입니다. 둘 다 0이면 바로 연결되며 각 장면의 시간이 그대로 더해집니다.
+- 직접 만든 설정에서는 원본과 출력의 비율이 다르면 가운데를 기준으로 잘립니다. 세로 원본만 합칠 때는 메뉴 **2**를 사용하세요.
 
-## 4. 장면 순서
+## 명령 프롬프트에서 직접 실행하기
 
-1. 여행 출발
-2. 시골길 걷기
-3. 들판에서 놀기
-4. 시골집 도착
-5. 마당 간식 시간
-6. 네 동물이 함께 놀기
-7. 저녁 산책
-8. 노을 엔딩
+프로젝트 폴더에서 실행하세요. 이미 Windows 메뉴로 설치했다면 두 번째 줄부터 실행하면 됩니다.
 
-## 5. 자막/시간 변경
-
-`config.json`만 수정하면 됩니다.
-
-```json
-"caption": "여기에 원하는 자막",
-"duration": 7.5
+```bat
+py -3 -m venv .venv
+.venv\Scripts\activate
+python -m pip install -r requirements.txt
+python main.py --config preview.json --check
+python main.py --config preview.json
 ```
 
-8개 장면의 `duration` 합이 60이면 1분 영상이 됩니다.
+| 목적 | 명령 |
+| --- | --- |
+| 내 설정 점검 후 합성 | `python main.py --config my_video.json --check`로 확인한 뒤 `--check`를 빼고 실행 |
+| 세로 영상 순서 확인 | `python main.py --shorts --check` |
+| 세로 영상 합성 | `python main.py --shorts` |
+| 스토리보드 합성 | `python main.py` |
+| 프롬프트 내보내기 | `python main.py --generate-image-prompts` |
+| 코드 테스트 | `python -m unittest discover -s tests` |
 
-## 6. 장면용 AI 이미지 프롬프트 자동 생성
+`--check`는 영상 파일을 만들지 않고 소스 및 구성 정보를 확인합니다. 전체 재생 검사는 완성된 영상에서 진행하세요. 프롬프트의 저장 위치는 `image_prompt_output`이나 `--prompts-output output/my_prompts.json`으로 정할 수 있습니다.
 
-`config.json`의 `scenes`를 읽어서 장면별 이미지 생성 프롬프트를 자동으로 만듭니다.
+## GitHub Actions로 실행하기
 
-```bash
-python main.py --generate-image-prompts
-```
+1. **Actions → Render animal video → Run workflow**를 엽니다.
+2. 사용할 브랜치와 설정을 고릅니다. `preview.json`은 20초 영상이고 `config.json`은 64초 스토리보드입니다.
+3. `render`는 MP4, `prompts`는 JSON, `both`는 둘 다 만듭니다. `check`는 입력만 점검합니다.
+4. 실행이 끝나면 **Artifacts**에서 `rendered-animal-video` 또는 `scene-image-prompts`를 받습니다. 보관 기간은 7일입니다.
 
-생성 결과:
+Actions에서는 선택한 브랜치에 올린 파일만 사용합니다. 프로젝트의 개인 영상 폴더는 PC 전용입니다.
 
-```text
-output/scene_image_prompts.json
-```
+## 여러 편을 한꺼번에 만들기
 
-옵션으로 출력 경로를 직접 지정할 수 있습니다.
-
-```bash
-python main.py --generate-image-prompts --prompts-output output/my_prompts.json
-```
-
-`--prompts-output` 경로는 프로젝트 폴더 내부 경로만 사용할 수 있습니다(상대 경로는 실행 위치 기준, 절대 경로도 가능).
-
-GitHub Actions에서도 동일하게 생성할 수 있습니다.
-
-1. **Actions** → **Render animal video (수동 실행)** → **Run workflow**
-2. `run_mode`를 `prompts`(또는 `both`)로 선택
-3. 완료 후 **Artifacts**에서 `scene-image-prompts` 다운로드
-
-## 7. 쇼츠 배치 생성 (여러 편 자동 제작)
-
-여러 개의 설정 파일을 한 번에 순차 렌더링할 수 있습니다.
-
-1) 프로젝트 루트에 배치 설정 파일(예: `batch_config.json`)을 만듭니다.
+PC에서 아래 내용을 `batch_config.json`으로 저장합니다.
 
 ```json
 {
   "prompt_filename_pattern": "{index2}_{job_slug}_prompts.json",
   "jobs": [
-    {
-      "name": "beach-episode-1",
-      "config": "config.json"
-    },
-    {
-      "name": "beach-episode-2",
-      "config": "configs/episode2.json",
-      "overrides": {
-        "output": "output/episode2.mp4"
-      }
-    }
+    {"name": "preview", "config": "preview.json"},
+    {"name": "storyboard", "config": "config.json", "overrides": {"output": "output/board.mp4"}}
   ]
 }
 ```
 
-`prompt_filename_pattern`(선택)을 사용하면 `batch-prompts` 모드에서 job별 프롬프트 파일명을 자동 규칙으로 만들 수 있습니다.  
-사용 가능한 변수: `{index}`, `{index2}`, `{job}`, `{job_slug}`, `{config}`, `{stem}`
-
-2) 배치 렌더링 실행:
-
-```bash
-python main.py --batch-render --batch-file batch_config.json
+```bat
+python main.py --batch-generate-image-prompts --batch-file batch_config.json
+python main.py --batch-render --batch-file batch_config.json --retry-failed 1 --summary-report output/batch_summary.json
 ```
 
-실패 재시도를 적용하려면:
+- `jobs[].config`는 배치 파일 위치 기준입니다. `overrides`로 해당 작업의 설정을 바꿀 수 있습니다.
+- 프롬프트 파일 이름에는 `{index}`, `{index2}`, `{job}`, `{job_slug}`, `{config}`, `{stem}`을 사용할 수 있습니다.
+- 재시도가 모두 실패하면 다음 작업으로 넘어가지 않고 중단합니다. 요약 JSON(버전 1.2)의 `job_results`에서 작업별 성공 여부, 시도 횟수, 경로와 오류를 확인할 수 있습니다. 같은 이름의 요약 파일은 갱신됩니다.
 
-```bash
-python main.py --batch-render --batch-file batch_config.json --retry-failed 2
-```
-
-실행 요약 리포트를 저장하려면:
-
-```bash
-python main.py --batch-render --batch-file batch_config.json --summary-report output/batch_render_summary.json
-```
-
-GitHub Actions에서 배치 실행:
-
-1. **Actions** → **Render animal video (수동 실행)** → **Run workflow**
-2. `run_mode`를 `batch`로 선택
-3. 필요하면 `batch_file` 입력값을 수정(예: `configs/batch_week1.json`)
-4. 필요하면 `batch_retry_count`를 설정(예: `2`)
-5. 필요하면 `batch_summary_report`를 설정(기본 `true`)
-6. 완료 후 **Artifacts**에서 결과 다운로드
-   - `rendered-animal-video`: `render`/`both` 모드에서는 단일 MP4, `batch`/`batch-both` 모드에서는 `output/` 접두사를 제거한 정규화 상대경로 구조의 여러 MP4 파일
-   - `batch-rendered-videos-zip`: 배치 결과 MP4 ZIP 묶음
-7. 실패 시 run 요약 화면에 **배치 실패 원인 요약 로그**가 자동으로 출력되며, `batch-failure-log` 아티팩트로 원본 로그를 받을 수 있습니다.
-
-GitHub Actions에서 배치 프롬프트만 생성:
-
-1. **Actions** → **Render animal video (수동 실행)** → **Run workflow**
-2. `run_mode`를 `batch-prompts`로 선택
-3. 필요하면 `batch_file` 입력값을 수정(예: `configs/batch_week1.json`)
-4. 필요하면 `batch_retry_count`를 설정(예: `2`)
-5. 필요하면 `batch_summary_report`를 설정(기본 `true`)
-6. 완료 후 **Artifacts**에서 `batch-scene-image-prompts` 다운로드
-
-GitHub Actions에서 배치 프롬프트+렌더링 함께 실행:
-
-1. **Actions** → **Render animal video (수동 실행)** → **Run workflow**
-2. `run_mode`를 `batch-both`로 선택
-3. 필요하면 `batch_file` 입력값을 수정(예: `configs/batch_week1.json`)
-4. 필요하면 `batch_retry_count`를 설정(예: `2`)
-5. 필요하면 `batch_summary_report`를 설정(기본 `true`)
-6. 완료 후 **Artifacts**에서 아래 결과를 함께 다운로드
-   - `rendered-animal-video`
-   - `batch-rendered-videos-zip`
-   - `batch-scene-image-prompts`
-   - `batch-execution-summary` (`batch_summary_report=true`일 때)
-   - `batch-run-logs`
-
-옵션:
-- `--batch-file`을 생략하면 기본값으로 `batch_config.json`을 사용합니다.
-- `--batch-file` 경로는 명령 실행 위치(현재 디렉터리) 기준 상대 경로이며, 프로젝트 폴더 내부 파일만 허용됩니다.
-- `--retry-failed`는 배치 작업 실패 시 job별 재시도 횟수를 지정합니다(0 이상의 정수).
-- `--summary-report`를 지정하면 배치 실행 시간/성공 개수/실패 개수 요약 JSON을 저장합니다.
-  - 고정 스키마 버전 필드: `schema_version` (현재 `1.2`)
-  - 재시도 성공 결과 필드: `retry_successes` (`job`, `succeeded_on_attempt`)
-  - job 단위 실행 결과 필드: `job_results` (`job`, `status`, `attempts_used`, `max_attempts`, `retried`, `succeeded_on_attempt`, `output_path`, `error`)
-  - 중도 중단 여부 필드: `stopped_on_failure`
-- `prompt_filename_pattern`을 지정하면 `batch-prompts` 모드에서 파일명 규칙을 커스터마이즈할 수 있습니다(파일명만 허용, `.json` 자동 보정).
-- `overrides`는 각 작업의 설정을 덮어쓸 때 사용합니다(예: `output`, `project_title`, `subtitle`).
-- `jobs[].config` 경로는 **배치 파일 위치 기준 상대 경로**로 해석됩니다.
-- 여러 작업에서 최종 출력 경로가 중복되거나, 이미 같은 경로의 파일이 존재하면(기본값/`overrides.output` 포함) 파일명에 `_02`처럼 번호를 붙여 덮어쓰기를 방지합니다.
-
-### `batch-execution-summary` JSON 예시
-
-성공 케이스(1개 job 성공):
-
-```json
-{
-  "schema_version": "1.2",
-  "mode": "batch-render",
-  "batch_file": "/home/runner/work/animal-video-project/animal-video-project/batch_config.json",
-  "total_jobs": 1,
-  "success_count": 1,
-  "failure_count": 0,
-  "failed_jobs": [],
-  "retry_successes": [],
-  "job_results": [
-    {
-      "job": "batch-01",
-      "status": "success",
-      "attempts_used": 1,
-      "max_attempts": 1,
-      "retried": false,
-      "succeeded_on_attempt": 1,
-      "output_path": "/home/runner/work/animal-video-project/animal-video-project/output/test.mp4",
-      "error": null
-    }
-  ],
-  "stopped_on_failure": false,
-  "duration_seconds": 0.123,
-  "generated_at": "2026-09-21T13:00:00+00:00"
-}
-```
-
-실패 케이스(1개 job 실패):
-
-```json
-{
-  "schema_version": "1.2",
-  "mode": "batch-render",
-  "batch_file": "/home/runner/work/animal-video-project/animal-video-project/batch_config.json",
-  "total_jobs": 1,
-  "success_count": 0,
-  "failure_count": 1,
-  "failed_jobs": ["fail-job"],
-  "retry_successes": [],
-  "job_results": [
-    {
-      "job": "fail-job",
-      "status": "failure",
-      "attempts_used": 2,
-      "max_attempts": 2,
-      "retried": true,
-      "succeeded_on_attempt": null,
-      "output_path": "/home/runner/work/animal-video-project/animal-video-project/output/test.mp4",
-      "error": "always fail"
-    }
-  ],
-  "stopped_on_failure": true,
-  "duration_seconds": 0.456,
-  "generated_at": "2026-09-21T13:00:10+00:00"
-}
-```
-
-### 스키마 마이그레이션 노트 (1.1 → 1.2)
-
-- `schema_version` 값이 `1.2`로 변경되었습니다.
-- 신규 필드가 추가되었습니다.
-  - `job_results`: job 단위 최종 실행 결과 상세
-  - `stopped_on_failure`: 실패로 배치가 중단되었는지 여부
-- 기존 `retry_successes` 필드는 유지되며, 재시도 후 성공한 job만 별도 요약합니다.
-
-### batch-both 수동 실행 테스트 시 아티팩트 샘플 캡처 형식
-
-아래와 같이 **Run 상세 > Artifacts**에서 확인할 수 있습니다.
-
-```text
-rendered-animal-video
-batch-rendered-videos-zip
-batch-scene-image-prompts
-batch-execution-summary
-batch-run-logs
-```
-
-## 저작권 주의
-
-다른 유튜브 영상의 실제 영상/음원/자막을 그대로 복사하지 말고,  
-직접 만든 이미지·AI 생성 콘텐츠·사용 허가가 있는 BGM을 사용하세요.
+공개할 때는 직접 제작했거나 사용 허락을 받은 영상과 음원만 사용하세요.
