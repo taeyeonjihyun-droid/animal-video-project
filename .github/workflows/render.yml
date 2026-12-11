@@ -3,15 +3,24 @@ name: Render animal video
 on:
   workflow_dispatch:
     inputs:
-      run_mode:
-        description: "실행 모드를 선택하세요"
+      project:
+        description: "preview.json은 실제 영상 20초, config.json은 8장면 스토리보드 64초"
         required: true
-        default: "both"
+        default: config.json
+        type: choice
+        options:
+          - config.json
+          - preview.json
+      run_mode:
+        description: "실행할 작업을 선택하세요"
+        required: true
+        default: both
         type: choice
         options:
           - render
           - prompts
           - both
+          - check
 
 permissions:
   contents: read
@@ -20,63 +29,56 @@ jobs:
   render:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-
+    env:
+      PROJECT: ${{ inputs.project || 'config.json' }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
+          cache: pip
 
-      - name: Install FFmpeg and Korean fonts
+      - name: 실행 환경 준비
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-nanum
+          python -m pip install -r requirements.txt
 
-      - name: Install Python packages
+      - name: 프로그램 테스트
+        run: python -m unittest discover -s tests
+
+      - name: 장면과 소리 점검
+        if: inputs.run_mode == 'check'
+        run: python main.py --config "$PROJECT" --check
+
+      - name: 장면별 프롬프트 저장
+        if: inputs.run_mode == 'prompts' || inputs.run_mode == 'both'
+        run: python main.py --config "$PROJECT" --generate-image-prompts
+
+      - name: 영상 합성 및 재생 시간 확인
+        if: inputs.run_mode == 'render' || inputs.run_mode == 'both'
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python main.py --config "$PROJECT"
+          for file in output/*.mp4; do
+            test -s "$file"
+            ffprobe -v error -show_entries stream=codec_name,width,height,duration "$file"
+            ffmpeg -v error -xerror -i "$file" -map 0:v:0 -map '0:a?' -f null -
+          done
 
-      - name: Prepare output folder
-        run: |
-          mkdir -p output
-
-      - name: Generate scene image prompts
-        if: ${{ github.event.inputs.run_mode == 'prompts' || github.event.inputs.run_mode == 'both' }}
-        run: |
-          python main.py \
-            --generate-image-prompts \
-            --prompts-output output/scene_image_prompts.json
-
-      - name: Render Busan shark trip video
-        if: ${{ github.event.inputs.run_mode == 'render' || github.event.inputs.run_mode == 'both' }}
-        run: |
-          python main.py
-
-      - name: Check rendered video
-        if: ${{ github.event.inputs.run_mode == 'render' || github.event.inputs.run_mode == 'both' }}
-        run: |
-          echo "렌더링 결과 확인"
-          ls -lah output
-          test -f output/busan_shark_trip_final.mp4
-
-      - name: Upload rendered video
-        if: ${{ github.event.inputs.run_mode == 'render' || github.event.inputs.run_mode == 'both' }}
+      - name: 영상 다운로드 준비
+        if: inputs.run_mode == 'render' || inputs.run_mode == 'both'
         uses: actions/upload-artifact@v4
         with:
-          name: busan-shark-trip-final-video
-          path: output/busan_shark_trip_final.mp4
+          name: rendered-animal-video
+          path: output/*.mp4
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload scene prompts
-        if: ${{ github.event.inputs.run_mode == 'prompts' || github.event.inputs.run_mode == 'both' }}
+      - name: 프롬프트 다운로드 준비
+        if: inputs.run_mode == 'prompts' || inputs.run_mode == 'both'
         uses: actions/upload-artifact@v4
         with:
-          name: busan-shark-trip-prompts
-          path: output/scene_image_prompts.json
+          name: scene-image-prompts
+          path: output/*.json
           if-no-files-found: error
           retention-days: 7

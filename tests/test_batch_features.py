@@ -1,5 +1,4 @@
 import json
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,11 +9,9 @@ import main
 
 class BatchFeatureTests(unittest.TestCase):
     def setUp(self):
-        self.tmp_dir = main.ROOT / "tmp_test_batch"
-        self.tmp_dir.mkdir(parents=True, exist_ok=True)
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+        folder = tempfile.TemporaryDirectory(dir=main.ROOT)
+        self.addCleanup(folder.cleanup)
+        self.tmp_dir = Path(folder.name)
 
     def _write_json(self, path: Path, payload):
         path.parent.mkdir(parents=True, exist_ok=True)

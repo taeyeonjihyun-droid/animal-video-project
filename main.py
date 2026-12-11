@@ -6,8 +6,10 @@ import json
 import math
 import re
 import time
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Tuple
 
 import numpy as np
@@ -21,10 +23,12 @@ from moviepy import (
     vfx,
     afx,
 )
+from moviepy.video.io.ffmpeg_reader import ffmpeg_parse_infos
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.json"
 BATCH_SUMMARY_SCHEMA_VERSION = "1.2"
+VIDEO_TYPES = {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
 
 
 def load_config() -> dict:
@@ -32,7 +36,7 @@ def load_config() -> dict:
 
 
 def load_json(path: Path) -> Any:
-    with path.open("r", encoding="utf-8") as f:
+    with path.open("r", encoding="utf-8-sig") as f:
         return json.load(f)
 
 
@@ -128,11 +132,20 @@ def validate_media_path_value(
 ) -> Path:
     if not isinstance(path_value, str) or not path_value.strip():
         raise ValueError(f"{field_name}은 비어 있지 않은 문자열 경로여야 합니다.")
-    return resolve_repo_relative_path(
+    path = resolve_repo_relative_path(
         path_value,
         base_dir=base_dir,
         must_exist=True,
     )
+    if not path.is_file():
+        raise ValueError(f"{field_name}에 파일을 지정하세요: {path_value}")
+    return path
+
+
+def check_number(value: Any, name: str, *, minimum: float = 0) -> None:
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value < minimum):
+        raise ValueError(f"{name}에 {minimum} 이상의 숫자를 입력하세요.")
 
 
 def validate_render_media_paths(
@@ -141,9 +154,24 @@ def validate_render_media_paths(
     base_dir: Path,
 ) -> dict[str, Any]:
     output_path = validate_output_value(cfg, base_dir=base_dir)
+    video = cfg.get("video", {})
+    if not isinstance(video, dict):
+        raise ValueError("video 설정은 객체여야 합니다.")
+    for field in ("width", "height", "fps"):
+        if field in video:
+            value = video[field]
+            if type(value) is not int or value < 1:
+                raise ValueError(f"video.{field}에 양의 정수를 입력하세요.")
+            if field != "fps" and value % 2:
+                raise ValueError(f"video.{field}에 짝수를 입력하세요 (MP4).")
+    for field in ("fade_seconds", "crossfade_seconds", "bgm_volume"):
+        if field in video:
+            check_number(video[field], f"video.{field}")
     bgm_value = cfg.get("bgm", "")
     bgm_path = None
-    if isinstance(bgm_value, str) and bgm_value.strip():
+    if bgm_value is not None and not isinstance(bgm_value, str):
+        raise ValueError("bgm에 파일 경로를 입력하거나 비워 두세요.")
+    if bgm_value and bgm_value.strip():
         bgm_path = validate_media_path_value(
             bgm_value,
             base_dir=base_dir,
@@ -165,14 +193,17 @@ def validate_render_media_paths(
             field_name=f"scenes[{index}].source",
         )
         start_value = scene.get("start")
-        is_video_source = source_path.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
+        is_video_source = source_path.suffix.lower() in VIDEO_TYPES
+        check_number(scene.get("duration", 7.5), f"{index}번 장면 duration",
+                     minimum=1 / video.get("fps", 30))
+        check_number(scene.get("zoom", 1.0), f"{index}번 장면 zoom", minimum=1)
+        check_number(scene.get("volume", 1.0), f"{index}번 장면 volume")
+        if not isinstance(scene.get("caption", ""), str):
+            raise ValueError(f"{index}번 장면 caption에 문자열을 입력하세요.")
         if "start" in scene:
             if not is_video_source:
                 raise ValueError(f"scenes[{index}].start는 비디오 장면에서만 사용할 수 있습니다.")
-            if isinstance(start_value, bool) or not isinstance(start_value, (int, float)):
-                raise ValueError(f"scenes[{index}].start는 숫자여야 합니다.")
-            if float(start_value) < 0:
-                raise ValueError(f"scenes[{index}].start는 0 이상이어야 합니다.")
+            check_number(start_value, f"{index}번 장면 start")
         scene_sources.append(source_path)
 
     return {
@@ -272,6 +303,10 @@ def write_batch_summary_report(
 def parse_args() -> argparse.Namespace:
     """Parse CLI flags and return an argparse.Namespace for execution mode selection."""
     parser = argparse.ArgumentParser(description="Animal video renderer / scene prompt generator")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--config", help="단일 영상 설정 파일 (기본 config.json)")
+    source.add_argument("--shorts", action="store_true", help="assets/shorts의 세로 MP4를 번호순으로 연결합니다.")
+    parser.add_argument("--check", action="store_true", help="저장 없이 장면과 음향을 점검합니다.")
     parser.add_argument(
         "--generate-image-prompts",
         action="store_true",
@@ -312,6 +347,10 @@ def parse_args() -> argparse.Namespace:
         help="배치 실행 요약(JSON) 저장 경로 (batch/batch-prompts 모드에서만 사용)",
     )
     args = parser.parse_args()
+    if (args.config or args.check or args.shorts) and (args.batch_render or args.batch_generate_image_prompts):
+        parser.error("--config, --check, --shorts는 단일 작업에서만 지원합니다.")
+    if args.generate_image_prompts and (args.check or args.shorts):
+        parser.error("프롬프트 생성은 --check, --shorts와 함께 사용할 수 없습니다.")
     if args.prompts_output and not args.generate_image_prompts:
         parser.error("--prompts-output는 --generate-image-prompts와 함께 사용해야 합니다.")
     if args.batch_file and not (args.batch_render or args.batch_generate_image_prompts):
@@ -345,16 +384,23 @@ def build_scene_prompt(
     width: int,
     height: int,
 ) -> str:
-    caption = str(scene.get("caption", "")).strip()
+    prompt = scene.get("prompt")
+    if isinstance(prompt, str) and prompt.strip():
+        return prompt
+    caption = str(scene.get("caption") or "").strip() or str(scene.get("narration") or "").strip()
     source = Path(str(scene.get("source", ""))).stem.replace("_", " ").strip()
     ratio = aspect_ratio_label(width, height)
     details = caption if caption else f"scene concept: {source or f'scene {scene_index}'}"
 
+    context = ""
+    if project_title:
+        context += f"Story title: {project_title}. "
+    if subtitle:
+        context += f"Subtitle context: {subtitle}. "
     return (
         f"Korean animation style, bright family-friendly colors, cinematic composition, "
         f"consistent characters (puppy, cat, panda, rabbit), scene {scene_index}/{total_scenes}. "
-        f"Story title: {project_title}. Subtitle context: {subtitle}. "
-        f"Visual direction: {details}. "
+        f"{context}Visual direction: {details}. "
         f"high detail, clean background separation, soft lighting, no text, no logo, no watermark, "
         f"aspect ratio {ratio} ({width}x{height})."
     )
@@ -372,6 +418,7 @@ def generate_image_prompts_from_config(
     cfg: dict,
     *,
     output_override: str | None = None,
+    base_dir: Path = ROOT,
 ) -> None:
     vcfg = cfg.get("video", {})
     width = int(vcfg.get("width", 1280))
@@ -395,6 +442,7 @@ def generate_image_prompts_from_config(
                 "scene_index": i,
                 "source": scene.get("source", ""),
                 "caption": scene.get("caption", ""),
+                "narration": scene.get("narration", ""),
                 "duration": scene.get("duration", 7.5),
                 "prompt": build_scene_prompt(
                     scene=scene,
@@ -405,7 +453,10 @@ def generate_image_prompts_from_config(
                     width=width,
                     height=height,
                 ),
-                "negative_prompt": "blurry, low quality, noisy, distorted anatomy, deformed face, extra limbs, text, logo, watermark",
+                "negative_prompt": scene.get(
+                    "negative_prompt",
+                    "blurry, low quality, noisy, distorted anatomy, deformed face, extra limbs, text, logo, watermark",
+                ),
             }
         )
 
@@ -416,14 +467,15 @@ def generate_image_prompts_from_config(
     )
     if not isinstance(selected_output, str) or not selected_output.strip():
         raise ValueError("프롬프트 출력 경로는 비어 있을 수 없습니다.")
-    out = resolve_repo_relative_path(
-        selected_output,
-        base_dir=Path.cwd().resolve() if output_override else ROOT,
-        must_exist=False,
-        allow_parent_create=True,
+    out = validate_prompt_output_value(
+        {"image_prompt_output": selected_output},
+        base_dir=Path.cwd() if output_override else base_dir,
     )
+    out = available_output(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "project_title": project_title,
+        "character_reference": cfg.get("character_reference", {}),
         "subtitle": subtitle,
         "aspect_ratio": aspect_ratio_label(width, height),
         "resolution": {"width": width, "height": height},
@@ -435,14 +487,15 @@ def generate_image_prompts_from_config(
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
     print(f"[완료] 장면 프롬프트 저장: {out}")
-    for item in prompt_items:
-        print(f"- Scene {item['scene_index']:02d}: {item['prompt']}")
+    print(f"[프롬프트] 총 {len(prompt_items)}개 장면")
 
 
 def find_font(bold: bool = True) -> str | None:
     candidates = [
         ROOT / "assets/fonts/NanumGothicBold.ttf",
         ROOT / "assets/fonts/NanumGothic.ttf",
+        Path("C:/Windows/Fonts/malgunbd.ttf"),
+        Path("C:/Windows/Fonts/malgun.ttf"),
         Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
         Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
         Path("/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf"),
@@ -450,7 +503,7 @@ def find_font(bold: bool = True) -> str | None:
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
     ]
     if not bold:
-        candidates = [p for p in candidates if "Bold" not in p.name] + candidates
+        candidates = [p for p in candidates if "Bold" not in p.name and p.name != "malgunbd.ttf"] + candidates
     for p in candidates:
         if p.exists():
             return str(p)
@@ -468,57 +521,19 @@ def fit_cover(img: Image.Image, size: Tuple[int, int]) -> Image.Image:
     target_w, target_h = size
     src_w, src_h = img.size
     scale = max(target_w / src_w, target_h / src_h)
-    new_w = int(src_w * scale)
-    new_h = int(src_h * scale)
+    new_w = math.ceil(src_w * scale)
+    new_h = math.ceil(src_h * scale)
     img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
     left = max(0, (new_w - target_w) // 2)
     top = max(0, (new_h - target_h) // 2)
     return img.crop((left, top, left + target_w, top + target_h))
 
 
-def placeholder_scene(index: int, caption: str, size: Tuple[int, int]) -> Image.Image:
-    """이미지 파일이 없을 때도 프로젝트가 바로 실행되도록 임시 장면 생성."""
-    w, h = size
-    # 장면마다 밝기가 조금씩 다른 배경
-    base = 54 + (index * 17) % 120
-    img = Image.new("RGB", size, (base, min(180, base + 35), min(210, base + 70)))
-    draw = ImageDraw.Draw(img)
-
-    # 하늘/들판 느낌의 단순 도형
-    draw.rectangle((0, int(h * 0.62), w, h), fill=(80, 135, 74))
-    draw.ellipse((int(w * 0.76), int(h * 0.08), int(w * 0.88), int(h * 0.25)), fill=(250, 220, 110))
-
-    # 동물 네 마리를 기호적인 원형 캐릭터로 표시
-    centers = [
-        (int(w * 0.30), int(h * 0.56)),
-        (int(w * 0.43), int(h * 0.59)),
-        (int(w * 0.56), int(h * 0.55)),
-        (int(w * 0.69), int(h * 0.60)),
-    ]
-    colors = [(205, 150, 95), (115, 115, 125), (235, 235, 235), (220, 205, 190)]
-    for (cx, cy), color in zip(centers, colors):
-        r = int(h * 0.075)
-        draw.ellipse((cx-r, cy-r, cx+r, cy+r), fill=color, outline=(35, 35, 35), width=4)
-        eye = max(3, r // 10)
-        draw.ellipse((cx-r//3-eye, cy-r//5-eye, cx-r//3+eye, cy-r//5+eye), fill=(20, 20, 20))
-        draw.ellipse((cx+r//3-eye, cy-r//5-eye, cx+r//3+eye, cy-r//5+eye), fill=(20, 20, 20))
-
-    font_big = load_font(max(36, int(h * 0.065)))
-    font_small = load_font(max(22, int(h * 0.038)), bold=False)
-    title = f"SCENE {index:02d}"
-    box = draw.textbbox((0, 0), title, font=font_big)
-    draw.text(((w - (box[2]-box[0]))/2, h*0.11), title, font=font_big, fill="white",
-              stroke_width=3, stroke_fill=(0,0,0))
-    short = caption[:34]
-    box2 = draw.textbbox((0, 0), short, font=font_small)
-    draw.text(((w - (box2[2]-box2[0]))/2, h*0.25), short, font=font_small, fill="white",
-              stroke_width=2, stroke_fill=(0,0,0))
-    return img
-
-
 def caption_overlay(text: str, size: Tuple[int, int]) -> np.ndarray:
     w, h = size
     overlay = Image.new("RGBA", size, (0, 0, 0, 0))
+    if not text.strip():
+        return np.array(overlay)
     draw = ImageDraw.Draw(overlay)
     font = load_font(max(30, int(h * 0.052)))
 
@@ -595,86 +610,145 @@ def title_overlay(title: str, subtitle: str, size: Tuple[int, int]) -> np.ndarra
     return np.array(overlay)
 
 
-def make_image_scene(
-    path: Path,
-    duration: float,
-    caption: str,
-    zoom: float,
-    size: Tuple[int, int],
-    scene_index: int,
-    fade_seconds: float,
-):
-    if path.exists():
-        img = Image.open(path).convert("RGB")
-        img = fit_cover(img, size)
-    else:
-        print(f"[안내] 이미지 없음: {path.name} -> 임시 장면으로 대체")
-        img = placeholder_scene(scene_index, caption, size)
-
-    base = ImageClip(np.array(img)).with_duration(duration)
-
-    # 1.00 -> zoom 배율로 아주 천천히 확대
-    if zoom and zoom > 1.0:
-        base = base.with_effects([
-            vfx.Resize(lambda t: 1.0 + (zoom - 1.0) * min(1.0, t / max(duration, 0.01)))
-        ])
-
-    base = base.with_position(("center", "center"))
-    canvas = CompositeVideoClip([base], size=size).with_duration(duration)
-
-    caption_img = caption_overlay(caption, size)
-    cap = ImageClip(caption_img, is_mask=False).with_duration(duration)
-    canvas = CompositeVideoClip([canvas, cap], size=size).with_duration(duration)
-
-    if fade_seconds > 0:
-        canvas = canvas.with_effects([
-            vfx.FadeIn(min(fade_seconds, duration/3)),
-            vfx.FadeOut(min(fade_seconds, duration/3)),
-        ])
-    return canvas
+def available_output(path: Path, reserved: set[Path] | None = None) -> Path:
+    """기존 소스와 결과는 그대로 두고 새 파일 이름을 정한다."""
+    candidate = path
+    index = 2
+    while candidate.exists() or (reserved and candidate in reserved):
+        candidate = with_batch_index_suffix(path, index)
+        index += 1
+    return candidate
 
 
-def make_video_scene(
-    path: Path,
-    duration: float,
-    caption: str,
-    size: Tuple[int, int],
-    fade_seconds: float,
-    start_time: float = 0.0,
-):
-    source_clip = VideoFileClip(str(path))
-    if start_time < 0:
-        raise ValueError("비디오 장면 start 값은 0 이상이어야 합니다.")
-    if start_time >= source_clip.duration:
-        raise ValueError(
-            f"비디오 장면 start 값({start_time})이 원본 길이({source_clip.duration:.2f})보다 크거나 같습니다: {path}"
-        )
+def shorts_config(folder: Path) -> dict:
+    """로컬에 준비한 세로 영상을 원래 구도와 순서로 연결한다."""
+    paths = sorted(
+        (p for p in folder.glob("*") if p.is_file() and p.suffix.lower() == ".mp4"),
+        key=lambda p: [int(s) if s.isdigit() else s for s in re.split(r"(\d+)", p.name.lower())],
+    )
+    if not paths:
+        raise ValueError("assets/shorts 폴더에 01.mp4, 02.mp4 순서로 세로 영상을 넣어 주세요.")
 
-    clip_end = min(source_clip.duration, start_time + duration)
-    clip = source_clip.subclipped(start_time, clip_end)
-    if clip.duration < duration:
+    scenes = []
+    width = 1080
+    for path in paths:
+        path = validate_media_path_value(str(path), base_dir=ROOT, field_name="shorts")
+        info = ffmpeg_parse_infos(str(path))
+        if not info.get("video_found") or not info.get("video_duration"):
+            raise ValueError(f"영상 길이를 읽을 수 없습니다: {path.name}")
+        w, h = info["video_size"]
+        if abs(info.get("video_rotation", 0)) in (90, 270):
+            w, h = h, w
+        if w * 16 != h * 9:
+            raise ValueError(f"{path.name}은 {w}×{h}입니다. 화면 잘림을 막기 위해 9:16 원본을 사용하세요.")
+        if w < 1080:
+            width = 720
+        scenes.append({"source": str(path), "duration": info["video_duration"]})
+    return {
+        "video": {"width": width, "height": width * 16 // 9, "fps": 30,
+                  "fade_seconds": 0, "crossfade_seconds": 0},
+        "scenes": scenes,
+        "output": "output/animal_shorts.mp4",
+    }
+
+
+def make_image_scene(path: Path, duration: float, zoom: float, size: tuple[int, int]):
+    with Image.open(path) as source:
+        img = fit_cover(source.convert("RGB"), size)
+    clip = ImageClip(np.array(img)).with_duration(duration)
+    if zoom > 1:
+        clip = clip.with_effects([vfx.Resize(lambda t: 1 + (zoom - 1) * min(1, t / duration))])
+    return clip
+
+
+def make_video_scene(source: VideoFileClip, scene: dict, duration: float, size: tuple[int, int]):
+    start = scene.get("start", 0)
+    if start >= source.duration:
+        raise ValueError(f"시작 시각 {start}초가 원본 길이 {source.duration:.2f}초 이상입니다.")
+    clip = source.subclipped(start, min(source.duration, start + duration))
+    if duration - clip.duration > 1e-6:
+        print(f"  [주의] 남은 원본 {clip.duration:.3f}초를 {duration:g}초까지 반복합니다.")
         clip = clip.with_effects([vfx.Loop(duration=duration)])
 
-    w, h = clip.size
-    target_w, target_h = size
-    scale = max(target_w / w, target_h / h)
-    clip = clip.resized(scale)
-    clip = CompositeVideoClip([clip.with_position(("center", "center"))], size=size).with_duration(duration)
+    if clip.audio is not None:
+        volume = scene.get("volume", 1)
+        if volume != 1:
+            clip = clip.with_effects([afx.MultiplyVolume(volume)])
+    else:
+        print("  [안내] 원본에 오디오 트랙이 없습니다.")
 
-    cap = ImageClip(caption_overlay(caption, size)).with_duration(duration)
-    clip = CompositeVideoClip([clip, cap], size=size).with_duration(duration)
+    if tuple(clip.size) != size:
+        scale = max(size[0] / clip.w, size[1] / clip.h)
+        clip = clip.resized((math.ceil(clip.w * scale), math.ceil(clip.h * scale)))
+    return clip
 
-    if fade_seconds > 0:
-        clip = clip.with_effects([
-            vfx.FadeIn(min(fade_seconds, duration/3)),
-            vfx.FadeOut(min(fade_seconds, duration/3)),
+
+def compose_video(cfg: dict, paths: dict, resources: ExitStack):
+    video = cfg.get("video", {})
+    size = (video.get("width", 1280), video.get("height", 720))
+    fade = video.get("fade_seconds", 0)
+    overlap = video.get("crossfade_seconds", 0)
+    timeline = []
+    end = previous_duration = 0.0
+    sources = paths["scene_sources"]
+    print(f"[영상] {size[0]}×{size[1]} / {video.get('fps', 30)} fps / {len(sources)}개 장면")
+    if len(set(sources)) < len(sources):
+        print(f"[확인] 원본 {len(set(sources))}개를 여러 장면에 사용합니다.")
+    for index, (scene, path) in enumerate(zip(cfg["scenes"], sources), 1):
+        duration = scene.get("duration", 7.5)
+        caption = scene.get("caption", "").strip()
+        cross = min(overlap, duration / 2, previous_duration / 2)
+        start = end - cross
+        print(f"[{index:02d}] {start:.2f} ~ {start + duration:.2f}초  {path.name}")
+        is_video = path.suffix.lower() in VIDEO_TYPES
+        if is_video:
+            source = resources.enter_context(VideoFileClip(str(path)))
+            clip = make_video_scene(source, scene, duration, size)
+        else:
+            clip = make_image_scene(path, duration, scene.get("zoom", 1.04), size)
+
+        clip = clip.with_position("center")
+        layers = [clip]
+        if caption:
+            layers.append(ImageClip(caption_overlay(caption, size)).with_duration(duration))
+        if caption or tuple(clip.size) != size or (cross and not is_video):
+            clip = CompositeVideoClip(layers, size=size, bg_color=(0, 0, 0)).with_duration(duration)
+        if cross > 0:
+            clip = clip.with_effects([vfx.CrossFadeIn(cross), afx.AudioFadeIn(cross)])
+            timeline[-1] = timeline[-1].with_effects([afx.AudioFadeOut(cross)])
+        timeline.append(clip.with_start(start))
+        end = start + duration
+        previous_duration = duration
+
+    title = cfg.get("project_title", "")
+    subtitle = cfg.get("subtitle", "")
+    if title or subtitle:
+        title_time = min(4.5, end)
+        layer = ImageClip(title_overlay(title, subtitle, size)).with_duration(title_time)
+        timeline.append(layer.with_effects([vfx.CrossFadeIn(min(0.5, title_time / 3)),
+                                            vfx.CrossFadeOut(min(0.7, title_time / 3))]))
+
+    final = CompositeVideoClip(timeline, size=size, bg_color=(0, 0, 0)).with_duration(end)
+    if fade:
+        # 장면 사이에 검은 프레임이 끼지 않도록 전체 양 끝에만 적용한다.
+        edge = min(fade, end / 3)
+        final = final.with_effects([vfx.FadeIn(edge), vfx.FadeOut(edge)])
+    if paths["bgm"] is not None and video.get("bgm_volume", 0.14) > 0:
+        bgm = resources.enter_context(AudioFileClip(str(paths["bgm"])))
+        music = bgm.with_effects([
+            afx.AudioLoop(duration=end),
+            afx.MultiplyVolume(video.get("bgm_volume", 0.14)),
+            afx.AudioFadeIn(min(1, end / 3)),
+            afx.AudioFadeOut(min(3, end / 3)),
         ])
-    return clip, source_clip
+        final = final.with_audio(CompositeAudioClip([final.audio, music]) if final.audio else music)
+        print(f"[배경 음악] {paths['bgm'].name}")
+    print(f"[합계] {end:.3f}초 / 오디오 {'있음' if final.audio else '없음'}")
+    return final
 
 
-def build_video():
-    cfg = load_config()
-    build_video_from_config(cfg)
+def build_video() -> Path:
+    return build_video_from_config(load_config())
 
 
 def build_video_from_config(
@@ -682,113 +756,37 @@ def build_video_from_config(
     *,
     output_base_dir: Path = ROOT,
     output_path: Path | None = None,
-) -> None:
-    vcfg = cfg["video"]
-    size = (int(vcfg["width"]), int(vcfg["height"]))
-    fps = int(vcfg.get("fps", 30))
-    fade_seconds = float(vcfg.get("fade_seconds", 0.35))
-    crossfade_seconds = max(0.0, float(vcfg.get("crossfade_seconds", fade_seconds)))
-    resolved_paths = validate_render_media_paths(cfg, base_dir=output_base_dir)
-
-    clips = []
-    clip_crossfades: list[float] = []
-    source_video_clips: list[VideoFileClip] = []
-    for i, scene in enumerate(cfg["scenes"], start=1):
-        source = resolved_paths["scene_sources"][i - 1]
-        duration = float(scene.get("duration", 7.5))
-        caption = scene.get("caption", "")
-        zoom = float(scene.get("zoom", 1.04))
-        is_video_source = source.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
-        start_time = float(scene.get("start", 0.0)) if is_video_source else 0.0
-        effective_crossfade = (
-            0.0
-            if not clips
-            else min(crossfade_seconds, duration / 2, clips[-1].duration / 2)
-        )
-
-        if is_video_source:
-            clip, source_video_clip = make_video_scene(source, duration, caption, size, fade_seconds, start_time)
-            source_video_clips.append(source_video_clip)
-        else:
-            clip = make_image_scene(source, duration, caption, zoom, size, i, fade_seconds)
-        if effective_crossfade > 0:
-            clip = clip.with_effects([vfx.CrossFadeIn(effective_crossfade)])
-        clips.append(clip)
-        clip_crossfades.append(effective_crossfade)
-
-    timeline: list[Any] = []
-    current_end = 0.0
-    for index, clip in enumerate(clips):
-        if index == 0:
-            start_at = 0.0
-        else:
-            start_at = max(0.0, current_end - clip_crossfades[index])
-        clip_with_start = clip.with_start(start_at)
-        timeline.append(clip_with_start)
-        current_end = max(current_end, clip_with_start.end or (start_at + clip.duration))
-
-    final = CompositeVideoClip(timeline, size=size).with_duration(current_end)
-    title = None
-    bgm = None
-
-    # 첫 장면 상단 타이틀
-    title_duration = min(4.5, final.duration)
-    title = ImageClip(
-        title_overlay(cfg.get("project_title", ""), cfg.get("subtitle", ""), size)
-    ).with_duration(title_duration)
-    title = title.with_effects([vfx.FadeIn(0.5), vfx.FadeOut(0.7)])
-    final = CompositeVideoClip([final, title], size=size).with_duration(final.duration)
-
-    # BGM이 있으면 전체 길이에 맞춰 반복 후 믹싱
-    bgm_path = resolved_paths["bgm"]
-    if bgm_path is not None:
-        bgm = AudioFileClip(str(bgm_path))
-        bgm = bgm.with_effects([
-            afx.AudioLoop(duration=final.duration),
-            afx.MultiplyVolume(float(vcfg.get("bgm_volume", 0.14))),
-            afx.AudioFadeIn(1.0),
-            afx.AudioFadeOut(min(3.0, max(2.0, final.duration * 0.08))),
-        ])
-        if final.audio is not None:
-            final = final.with_audio(CompositeAudioClip([final.audio, bgm]))
-        else:
-            final = final.with_audio(bgm)
-    else:
-        print("[안내] BGM 설정이 없어 원본 오디오만으로 생성합니다.")
-
+    check_only: bool = False,
+) -> Path:
+    paths = validate_render_media_paths(cfg, base_dir=output_base_dir)
+    out = paths["output"]
     if output_path is not None:
-        out = resolve_repo_relative_path(
-            str(output_path),
-            base_dir=output_base_dir,
-            must_exist=False,
-        )
-    else:
-        out = resolved_paths["output"]
-    if out.suffix.lower() != ".mp4":
-        raise ValueError("output 파일 확장자는 .mp4여야 합니다.")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    print(f"[렌더링 시작] {out}")
-    try:
-        final.write_videofile(
-            str(out),
-            fps=fps,
-            codec="libx264",
-            audio_codec="aac",
-            preset="medium",
-            threads=4,
-            ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
-        )
-        print(f"[완료] {out}")
-    finally:
-        if bgm is not None:
-            bgm.close()
-        if title is not None:
-            title.close()
-        final.close()
-        for clip in clips:
-            clip.close()
-        for source_video_clip in source_video_clips:
-            source_video_clip.close()
+        out = validate_output_value({"output": str(output_path)}, base_dir=output_base_dir)
+    out = available_output(out)
+    with ExitStack() as resources:
+        final = resources.enter_context(compose_video(cfg, paths, resources))
+        if check_only:
+            print(f"[점검 완료] 저장 예정 경로 {out}")
+            return out
+        out.parent.mkdir(parents=True, exist_ok=True)
+        print(f"[렌더링 시작] {out}")
+        # 중간에 실패한 파일이 완성본으로 남지 않도록 임시 폴더에서 작업한다.
+        with TemporaryDirectory(dir=out.parent) as tmp:
+            temp_video = Path(tmp) / "render.mp4"
+            final.write_videofile(
+                str(temp_video),
+                fps=cfg.get("video", {}).get("fps", 30),
+                codec="libx264",
+                audio_codec="aac",
+                audio_bitrate="192k",
+                temp_audiofile_path=tmp,
+                preset="medium",
+                threads=4,
+                ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+            )
+            temp_video.replace(out)
+    print(f"[완료] {out}")
+    return out
 
 
 def build_batch_videos(
@@ -838,11 +836,7 @@ def build_batch_videos(
         if isinstance(overrides, dict) and overrides:
             cfg = deep_merge_dict(cfg, overrides)
         base_output = validate_output_value(cfg, base_dir=config_path.parent)
-        final_output_value = base_output
-        suffix_index = 2
-        while final_output_value in reserved_outputs or final_output_value.exists():
-            final_output_value = with_batch_index_suffix(base_output, suffix_index)
-            suffix_index += 1
+        final_output_value = available_output(base_output, reserved_outputs)
         reserved_outputs.add(final_output_value)
         name = str(job.get("name", f"batch-{index:02d}"))
         planned_jobs.append((name, config_path, cfg, config_path.parent, final_output_value))
@@ -985,11 +979,7 @@ def build_batch_image_prompts(
             desired_output_base = base_output.with_name(custom_name)
         else:
             desired_output_base = base_output
-        final_output_value = desired_output_base
-        suffix_index = 2
-        while final_output_value in reserved_outputs or final_output_value.exists():
-            final_output_value = with_batch_index_suffix(desired_output_base, suffix_index, default_suffix=".json")
-            suffix_index += 1
+        final_output_value = available_output(desired_output_base, reserved_outputs)
         reserved_outputs.add(final_output_value)
         name = str(job.get("name", f"batch-{index:02d}"))
         planned_jobs.append((name, config_path, cfg, config_path.parent, final_output_value))
@@ -1071,7 +1061,7 @@ def build_batch_image_prompts(
     print("[배치 프롬프트 완료] 모든 프롬프트 생성이 끝났습니다.")
 
 
-if __name__ == "__main__":
+def main():
     args = parse_args()
     if args.batch_render:
         build_batch_videos(
@@ -1085,7 +1075,21 @@ if __name__ == "__main__":
             retry_failed=args.retry_failed,
             summary_report_path=args.summary_report,
         )
-    elif args.generate_image_prompts:
-        generate_image_prompts(args.prompts_output)
     else:
-        build_video()
+        config_path = CONFIG_PATH
+        if args.config:
+            config_path = resolve_repo_relative_path(args.config, base_dir=Path.cwd(), must_exist=True)
+        cfg = shorts_config(ROOT / "assets/shorts") if args.shorts else load_config_from_path(config_path)
+        if args.generate_image_prompts:
+            generate_image_prompts_from_config(
+                cfg, output_override=args.prompts_output, base_dir=config_path.parent,
+            )
+        else:
+            build_video_from_config(cfg, output_base_dir=config_path.parent, check_only=args.check)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError) as exc:
+        raise SystemExit(f"[오류] {exc}") from exc

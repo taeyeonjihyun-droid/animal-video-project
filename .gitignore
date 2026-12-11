@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+output/
+*TEMP_MPY_*
+/assets/shorts/*
+!/assets/shorts/.gitkeep
